@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-buildlock"
+version = "0.1.0"
+description = "Advisory lock for AI coding agents on two or more machines sharing a file-synced folder"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { file = "LICENSE" }
+dependencies = []
+
+[project.scripts]
+buildlock = "buildlock:main"
+
+[tool.setuptools]
+py-modules = ["buildlock"]
