@@ -136,6 +136,7 @@ Exit codes: 0 ok, 3 held by another machine, 2 bad input. A claim file contains 
 - It assumes the two clocks are roughly in step. Large clock skew can pick the wrong winner.
 - The settle delay is a heuristic. If sync takes longer than the delay, two claims can both be confirmed. Raise `--settle` for slow links.
 - Only one sync tool's conflict-copy naming (`.sync-conflict-`) is recognised and skipped. Other tools' conflict copies are not.
+- Areas that differ only in punctuation (`a/b`, `a_b`, `a b`) share one claim file name. Pick distinct area names.
 - Not a distributed lock service, and it does not try to be.
 - Keep the lock directory out of version control (see `.gitignore`).
 

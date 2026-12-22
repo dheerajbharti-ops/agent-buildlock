@@ -53,7 +53,8 @@ except ValueError as _e:          # reported by main() as exit 2, not a tracebac
 
 
 def _norm(area):
-    a = area.replace("\\", "/").strip().strip("/")
+    parts = [p.strip() for p in area.replace("\\", "/").split("/")]
+    a = "/".join(p for p in parts if p not in ("", "."))   # "./x", "x/." and "x//" are all "x"
     if not a or ".." in a.split("/") or len(a) > 200:
         raise ValueError("bad area")
     return a
@@ -78,10 +79,14 @@ def _load_all(now=None):
         try:
             with open(os.path.join(LOCKS, n), encoding="utf-8") as f:
                 c = json.load(f)
-            if c.get("by") in MACHINES and c.get("expires", 0) > now:
+            # a malformed file from a peer is skipped, never a crash
+            if (isinstance(c, dict) and isinstance(c.get("area"), str) and c["area"].isprintable() and c.get("by") in MACHINES
+                    and type(c.get("expires")) in (int, float) and type(c.get("ts", 0)) in (int, float)
+                    and now < c["expires"] < now + 1e9):
+                c["task"] = "".join(ch for ch in str(c.get("task", ""))[:200] if ch.isprintable())
                 c["_file"] = n
                 out.append(c)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
     return out
 
@@ -102,7 +107,9 @@ def _write(area, by, task, ttl_min, ts=None):
          "beat": now, "expires": now + ttl_min * 60}
     p = os.path.join(LOCKS, _fname(area, by))
     tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+    if os.path.lexists(tmp):           # never write through a leftover or planted file
+        os.remove(tmp)
+    with open(tmp, "x", encoding="utf-8", newline="\n") as f:
         json.dump(c, f, indent=1)
     os.replace(tmp, p)
     return c
@@ -113,7 +120,8 @@ def claim(area, by, task, ttl_min=DEFAULT_TTL_MIN, settle=DEFAULT_SETTLE_S, slee
     b = blockers(area, by)
     if b:
         return 3, b
-    mine = _write(area, by, task, ttl_min)
+    held = [c for c in _load_all() if c["by"] == by and c["area"] == area]
+    mine = _write(area, by, task, ttl_min, ts=held[0].get("ts") if held else None)  # keep your place
     sleep(settle)                      # let the sync tool deliver any competing claim
     b = [c for c in blockers(area, by) if _rank(c) < _rank(mine)]
     if b:
@@ -130,6 +138,8 @@ def beat(area, by, ttl_min=DEFAULT_TTL_MIN):
             old = json.load(f)
     except (OSError, ValueError):
         return 2
+    if not isinstance(old, dict) or type(old.get("expires")) not in (int, float) or old["expires"] <= time.time():
+        return 2                       # expired: claim again, do not revive it
     _write(area, by, old.get("task", ""), ttl_min, ts=old.get("ts"))
     return 0
 
@@ -173,6 +183,9 @@ def main(argv=None):
             print("%-8s %-45s until %s  %s" % (c["by"], c["area"],
                   time.strftime("%H:%M", time.localtime(c["expires"])), c.get("task", "")))
         return 0
+    if not 1 <= a.ttl <= 10**6 or a.settle < 0:
+        print("--ttl must be 1 to 1000000 minutes and --settle at least 0", file=sys.stderr)
+        return 2
     if not a.area or not a.by:
         print("area and --by are required", file=sys.stderr)
         return 2
@@ -189,14 +202,17 @@ def main(argv=None):
                 print(("CLAIMED " if rc == 0 else "HELD by %s: " % c["by"]) + c["area"] + "  " + c.get("task", ""))
             return rc
         if a.cmd == "beat":
-            return beat(a.area, a.by, a.ttl)
+            rc = beat(a.area, a.by, a.ttl)
+            if rc:
+                print("no live claim to refresh; claim it again", file=sys.stderr)
+            return rc
         if a.cmd == "release":
             return release(a.area, a.by)
         b = blockers(_norm(a.area), a.by)
         for c in b:
             print("HELD by %s: %s  %s" % (c["by"], c["area"], c.get("task", "")))
         return 3 if b else 0
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         print(str(e), file=sys.stderr)
         return 2
 

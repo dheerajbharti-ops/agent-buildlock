@@ -62,7 +62,7 @@ class T(unittest.TestCase):
         self.assertEqual(bl.blockers("x", A), [])
         os.makedirs(bl.LOCKS, exist_ok=True)
         with open(os.path.join(bl.LOCKS, "x__bob.sync-conflict-1.json"), "w") as f:
-            f.write('{"area":"x","by":"bob","expires":9e12}')
+            f.write('{"area":"x","by":"bob","ts":1,"expires":%f}' % (time.time() + 600))
         self.assertEqual(bl.blockers("x", A), [])
 
     def test_bad_area(self):
@@ -129,6 +129,115 @@ class T(unittest.TestCase):
             self.assertEqual(bl.main(["status", "--machines", "a,b", "--dir", bl.LOCKS]), 0)
         finally:
             bl._ENV_ERROR = old
+
+    def test_dot_and_empty_segments_are_the_same_area(self):
+        self.assertEqual(bl._norm("./x//y/."), "x/y")
+        bl.claim("x", A, "t", sleep=NOSLEEP)
+        self.assertEqual(bl.claim("./x", B, "t", sleep=NOSLEEP)[0], 3)
+
+    def test_malformed_peer_file_is_skipped_not_a_crash(self):
+        os.makedirs(bl.LOCKS, exist_ok=True)
+        for i, body in enumerate(('[1]', '{"by":"bob","expires":9e9}', '{"area":"x","by":"bob","expires":"9"}',
+                                  '{"area":"x","by":"bob","expires":9e9,"ts":"0"}')):
+            with open(os.path.join(bl.LOCKS, "bad%d__bob.json" % i), "w") as f:
+                f.write(body)
+        self.assertEqual(bl.blockers("x", A), [])
+        self.assertEqual(bl.main(["status", "--dir", bl.LOCKS, "--machines", "alice,bob"]), 0)
+
+    def test_bad_ttl_or_settle_exits_2_and_writes_nothing(self):
+        self.assertEqual(bl.main(["claim", "x", "--by", A, "--task", "t", "--ttl", "0", "--dir", bl.LOCKS]), 2)
+        self.assertEqual(bl.main(["claim", "x", "--by", A, "--task", "t", "--settle", "-1", "--dir", bl.LOCKS]), 2)
+        self.assertEqual(bl.main(["claim", "x", "--by", A, "--task", "t", "--ttl", "100000000", "--dir", bl.LOCKS]), 2)
+        self.assertEqual(bl._load_all(), [])
+
+    def test_unprintable_peer_area_is_skipped(self):
+        os.makedirs(bl.LOCKS, exist_ok=True)
+        with open(os.path.join(bl.LOCKS, "e__bob.json"), "w") as f:
+            json.dump({"area": "e\x1b[2J", "by": B, "ts": 1, "expires": time.time() + 60}, f)
+        self.assertEqual(bl._load_all(), [])
+
+    def test_beat_does_not_revive_expired_claim(self):
+        bl.claim("x", A, "t", ttl_min=0, sleep=NOSLEEP)
+        self.assertEqual(bl.beat("x", A), 2)
+        self.assertEqual(bl._load_all(), [])
+
+    def test_reclaim_keeps_your_earlier_place(self):
+        bl._write("x", A, "t", 90, ts=time.time() - 1000)
+        def arrive(_):
+            bl._write("x", B, "m", 90, ts=time.time() - 10)
+        self.assertEqual(bl.claim("x", A, "t2", sleep=arrive)[0], 0)
+        self.assertTrue(os.path.exists(os.path.join(bl.LOCKS, bl._fname("x", A))))
+
+    def test_write_does_not_follow_planted_tmp_symlink(self):
+        if not hasattr(os, "symlink"):
+            self.skipTest("no symlinks")
+        os.makedirs(bl.LOCKS, exist_ok=True)
+        victim = os.path.join(self.d, "victim.txt")
+        with open(victim, "w") as f:
+            f.write("keep")
+        os.symlink(victim, os.path.join(bl.LOCKS, bl._fname("x", A)) + ".tmp")
+        bl._write("x", A, "t", 90)
+        with open(victim) as f:
+            self.assertEqual(f.read(), "keep")
+
+    def test_lock_dir_that_is_a_file_exits_2(self):
+        path = os.path.join(self.d, "afile")
+        open(path, "w").close()
+        self.assertEqual(bl.main(["claim", "x", "--by", A, "--task", "t", "--settle", "0", "--dir", path]), 2)
+
+    def test_overlap_both_directions_need_slash(self):
+        bl._write("projects/ap", B, "t", 90)                       # existing is a string-prefix of new
+        self.assertEqual(bl.claim("projects/api", A, "t", sleep=NOSLEEP)[0], 0)
+
+    def test_norm_limits_and_slashes(self):
+        with self.assertRaises(ValueError):
+            bl._norm("a" * 201)
+        self.assertEqual(bl._norm("a" * 200), "a" * 200)
+        self.assertEqual(bl._norm(" /a\\b/ "), "a/b")
+        with self.assertRaises(ValueError):
+            bl._norm("..\\x")
+
+    def test_beat_without_claim_returns_2(self):
+        self.assertEqual(bl.beat("nothing", A), 2)
+
+    def test_foreign_machine_claim_file_ignored(self):
+        os.makedirs(bl.LOCKS, exist_ok=True)
+        with open(os.path.join(bl.LOCKS, "x__mallory.json"), "w") as f:
+            f.write('{"area":"x","by":"mallory","ts":1,"expires":%f}' % (time.time() + 600))
+        self.assertEqual(bl.blockers("x", A), [])
+
+    def test_task_truncated_to_200(self):
+        self.assertEqual(len(bl._write("x", A, "z" * 500, 1)["task"]), 200)
+
+    def test_cli_input_errors_exit_2(self):
+        self.assertEqual(bl.main(["check"]), 2)                       # no area/--by
+        self.assertEqual(bl.main(["claim", "x", "--by", A, "--settle", "0"]), 2)   # no --task
+        self.assertEqual(bl.main(["check", "../x", "--by", A]), 2)
+
+    def test_cli_normalises_area_for_check_release_beat(self):
+        bl.claim("x", A, "t", sleep=NOSLEEP)
+        self.assertEqual(bl.main(["check", "/x/", "--by", B]), 3)
+        bl._write("x", A, "t", 1)
+        self.assertEqual(bl.main(["beat", "/x/", "--by", A]), 0)
+        self.assertEqual(bl.main(["release", "/x/", "--by", A]), 0)
+        self.assertFalse(os.path.exists(os.path.join(bl.LOCKS, bl._fname("x", A))))
+
+    def _peer(self, name, text):
+        os.makedirs(bl.LOCKS, exist_ok=True)
+        with open(os.path.join(bl.LOCKS, name), "w") as f:
+            f.write(text)
+
+    def test_absurd_expiry_ignored(self):
+        self._peer("x__bob.json", json.dumps({"area": "x", "by": B, "ts": 1, "expires": 9e12}))
+        self.assertEqual(bl.blockers("x", A), [])
+
+    def test_peer_task_control_chars_stripped(self):
+        self._peer("x__bob.json", json.dumps({"area": "x", "by": B, "task": "a\x1b\nb", "ts": 1, "expires": time.time() + 600}))
+        self.assertEqual(bl.blockers("x", A)[0]["task"], "ab")
+
+    def test_deeply_nested_peer_file_skipped(self):
+        self._peer("x__bob.json", "[" * 100000)
+        self.assertEqual(bl.blockers("x", A), [])
 
     def test_bad_env_value_does_not_crash_import(self):
         import subprocess
