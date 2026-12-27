@@ -1,4 +1,6 @@
-# agent-buildlock
+# agent-buildlock [![CI](https://github.com/dheerajbharti-ops/agent-buildlock/actions/workflows/ci.yml/badge.svg)](https://github.com/dheerajbharti-ops/agent-buildlock/actions/workflows/ci.yml)
+
+> **My role:** I build small working systems so I can judge where technology pays off, where it breaks, and where a human approval gate has to stay. I am not applying for software engineering roles.
 
 A small advisory lock so two or more machines working in one file-synced folder do not overwrite each other's work.
 
